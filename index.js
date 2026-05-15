@@ -107,7 +107,16 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             query: {
               type: 'string',
               description:
-                'Query filter as JSON string (e.g., {"status": "active"})',
+                'Query filter as JSON string. Supports MongoDB extended JSON: use {"$oid": "..."} for ObjectId, {"$date": "..."} for ISODate, and {"$regex": "...", "$options": "..."} for regular expressions',
+            },
+            sort: {
+              type: 'string',
+              description:
+                'Sort specification as JSON string (e.g., {"createdAt": -1} or {"name": 1})',
+            },
+            skip: {
+              type: 'number',
+              description: 'Number of documents to skip (default: 0)',
             },
             limit: {
               type: 'number',
@@ -135,10 +144,68 @@ server.setRequestHandler(ListToolsRequestSchema, async () => {
             },
             query: {
               type: 'string',
-              description: 'Query filter as JSON string',
+              description:
+                'Query filter as JSON string. Supports MongoDB extended JSON: use {"$oid": "..."} for ObjectId and {"$date": "..."} for ISODate',
             },
           },
           required: ['collection'],
+        },
+      },
+      {
+        name: 'distinct_values',
+        description: 'Get distinct values for a field in a collection',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            database: {
+              type: 'string',
+              description:
+                'Database name (optional, uses default if not specified)',
+            },
+            collection: {
+              type: 'string',
+              description: 'Collection name',
+            },
+            field: {
+              type: 'string',
+              description: 'Field name to get distinct values for',
+            },
+            query: {
+              type: 'string',
+              description:
+                'Optional query filter as JSON string. Supports MongoDB extended JSON: use {"$oid": "..."} for ObjectId, {"$date": "..."} for ISODate, and {"$regex": "...", "$options": "..."} for regular expressions',
+            },
+          },
+          required: ['collection', 'field'],
+        },
+      },
+      {
+        name: 'aggregate',
+        description: 'Execute an aggregation pipeline on a collection',
+        inputSchema: {
+          type: 'object',
+          properties: {
+            database: {
+              type: 'string',
+              description:
+                'Database name (optional, uses default if not specified)',
+            },
+            collection: {
+              type: 'string',
+              description: 'Collection name',
+            },
+            pipeline: {
+              type: 'string',
+              description:
+                'Aggregation pipeline as JSON array string. Supports MongoDB extended JSON: use {"$oid": "..."} for ObjectId, {"$date": "..."} for ISODate, and {"$regex": "...", "$options": "..."} for regular expressions. Example: [{"$match": {"status": "active"}}, {"$group": {"_id": "$category", "total": {"$sum": 1}}}]',
+            },
+            limit: {
+              type: 'number',
+              description:
+                'Maximum number of documents to return (default: 100)',
+            },
+          },
+          required: ['collection', 'pipeline'],
         },
       },
     ],
@@ -208,7 +275,14 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         const collection = targetDb.collection(args.collection);
         const query = parseQuery(args.query);
         const limit = args.limit || 10;
-        const results = await collection.find(query).limit(limit).toArray();
+        const skip = args.skip || 0;
+        const sort = args.sort ? parseQuery(args.sort) : undefined;
+
+        let cursor = collection.find(query);
+        if (sort) cursor = cursor.sort(sort);
+        cursor = cursor.skip(skip).limit(limit);
+        const results = await cursor.toArray();
+
         return {
           content: [
             {
@@ -229,6 +303,43 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
             {
               type: 'text',
               text: `Count: ${count}`,
+            },
+          ],
+        };
+      }
+
+      case 'distinct_values': {
+        const targetDb = resolveDb(args);
+        const collection = targetDb.collection(args.collection);
+        const query = parseQuery(args.query);
+        const values = await collection.distinct(args.field, query);
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(values, null, 2),
+            },
+          ],
+        };
+      }
+
+      case 'aggregate': {
+        const targetDb = resolveDb(args);
+        const collection = targetDb.collection(args.collection);
+        const pipeline = parseQuery(args.pipeline);
+        if (!Array.isArray(pipeline)) {
+          throw new Error('Pipeline must be a JSON array');
+        }
+        const limit = args.limit || 100;
+        const results = await collection
+          .aggregate(pipeline)
+          .limit(limit)
+          .toArray();
+        return {
+          content: [
+            {
+              type: 'text',
+              text: JSON.stringify(results, null, 2),
             },
           ],
         };
